@@ -32,7 +32,18 @@ async def lifespan(app: FastAPI):
         connection = account.get_rpc_connection()
         await connection.connect()
         await connection.wait_synchronized()
-        print("MetaApi MT5 account connected and synchronized.")
+        # Fail closed: this cloud release is demo-account-only.
+        # MetaApi returns tradeMode in account information (DEMO or REAL).
+        account_info = await connection.get_account_information()
+        trade_mode = str(account_info.get("tradeMode", "")).upper()
+        if trade_mode != "DEMO":
+            await connection.close()
+            connection = None
+            raise RuntimeError(
+                "DEMO-ONLY SAFETY BLOCK: connected MT5 account is not confirmed as DEMO. "
+                "Use an MT5 demo account; REAL or unknown trade mode is rejected."
+            )
+        print("Demo MT5 account connected and synchronized. Trading endpoints are disabled.")
     yield
     if connection:
         try:
