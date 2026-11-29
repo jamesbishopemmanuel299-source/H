@@ -1,0 +1,145 @@
+package ai.xai.grokbuild
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+private val Ink = Color(0xFF111318)
+private val Panel = Color(0xFF1B1F27)
+private val Accent = Color(0xFF8B9CFF)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("grok_build", MODE_PRIVATE)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
+                GrokBuildApp(prefs.getString("xai_key", "") ?: "") { prefs.edit().putString("xai_key", it).apply() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GrokBuildApp(savedKey: String, onSaveKey: (String) -> Unit) {
+    var apiKey by remember { mutableStateOf(savedKey) }
+    var prompt by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf("Welcome to Grok Build for Android. Add your xAI API key in Settings, then ask for code, debugging help, refactors, or explanations.") }
+    var busy by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var model by remember { mutableStateOf("grok-3-latest") }
+    var fileName by remember { mutableStateOf("Main.kt") }
+    var fileText by remember { mutableStateOf("// Your project file\n") }
+    var tab by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(16.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                Text("GROK BUILD", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text("AI coding workspace", color = Accent, style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "Settings", tint = Color.White) }
+        }
+        Spacer(Modifier.height(14.dp))
+        TabRow(selectedTabIndex = tab, containerColor = Panel) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("AI Assistant") })
+            Tab(tab == 1, { tab = 1 }, text = { Text("Code Editor") })
+        }
+        Spacer(Modifier.height(12.dp))
+        if (tab == 0) {
+            Text("Grok coding assistant", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Surface(Modifier.weight(1f).fillMaxWidth(), color = Panel, shape = MaterialTheme.shapes.large) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+                    Text(answer, color = Color(0xFFE6E8EF), fontFamily = FontFamily.Monospace)
+                    if (busy) { Spacer(Modifier.height(12.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(value = prompt, onValueChange = { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Ask Grok to build or debug code") }, minLines = 3)
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                if (apiKey.isBlank()) showSettings = true
+                else if (prompt.isNotBlank() && !busy) {
+                    val question = prompt
+                    prompt = ""
+                    busy = true
+                    scope.launch {
+                        answer = try { callGrok(apiKey, model, question, fileName, fileText) }
+                        catch (e: Exception) { "Request failed: ${e.message ?: "Unknown error"}. Check your network and xAI API key." }
+                        busy = false
+                    }
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text(if (busy) "Working…" else "Ask Grok")
+            }
+        } else {
+            OutlinedTextField(value = fileName, onValueChange = { fileName = it }, modifier = Modifier.fillMaxWidth(), label = { Text("File name") }, singleLine = true)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = fileText, onValueChange = { fileText = it }, modifier = Modifier.weight(1f).fillMaxWidth(), label = { Text("Source code") }, textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), minLines = 12)
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { tab = 0; prompt = "Review this file and suggest improvements.\n" + fileName + "\n" + fileText }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Code, null); Spacer(Modifier.width(8.dp)); Text("Ask Grok to review this file")
+            }
+            Text("Editor contents are held in this screen session. Project folders, shell execution and full local-agent runtime are not yet connected.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (showSettings) {
+        AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("xAI API settings") },
+            text = {
+                Column {
+                    Text("Your API key is saved privately on this device. Never share it.")
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("xAI API key") }, singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model ID") }, singleLine = true)
+                    Text("Default model: grok-3-latest", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { onSaveKey(apiKey); showSettings = false }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
+    }
+}
+
+private suspend fun callGrok(key: String, model: String, prompt: String, fileName: String, fileText: String): String = withContext(Dispatchers.IO) {
+    val connection = (URL("https://api.x.ai/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 20000
+        readTimeout = 90000
+        doOutput = true
+        setRequestProperty("Authorization", "Bearer $key")
+        setRequestProperty("Content-Type", "application/json")
+    }
+    val system = "You are Grok Build, an expert software engineering agent. Help users write, debug, explain and refactor code. Be precise. When changing code, return complete replacement files in fenced code blocks. You are running in a mobile coding workspace; do not claim to have executed commands or edited files unless a tool actually did so. Current editor file: " + fileName + "\n" + fileText
+    val body = JSONObject().put("model", model).put("messages", JSONArray()
+        .put(JSONObject().put("role", "system").put("content", system))
+        .put(JSONObject().put("role", "user").put("content", prompt)))
+        .put("temperature", 0.2).put("stream", false)
+    connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+    val status = connection.responseCode
+    val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+    val response = stream.bufferedReader().use { it.readText() }
+    connection.disconnect()
+    if (status !in 200..299) throw IllegalStateException("xAI API HTTP $status: " + response.take(500))
+    JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+}
