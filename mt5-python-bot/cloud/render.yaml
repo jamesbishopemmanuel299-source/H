@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: mt5-phone-cloud
+    runtime: python
+    rootDir: mt5-python-bot/cloud
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: METAAPI_TOKEN
+        sync: false
+      - key: METAAPI_ACCOUNT_ID
+        sync: false
+      - key: APP_ACCESS_KEY
+        sync: false
