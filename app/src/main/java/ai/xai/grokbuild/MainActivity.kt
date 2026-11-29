@@ -34,15 +34,19 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("grok_build", MODE_PRIVATE)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
-                GrokBuildApp(File(filesDir, "workspace").apply { mkdirs() }, prefs.getString("xai_key", "") ?: "") { prefs.edit().putString("xai_key", it).apply() }
+                GrokBuildApp(File(filesDir, "workspace").apply { mkdirs() }, prefs.getString("xai_key", "") ?: "", prefs.getString("github_token", "") ?: "") { key, token -> prefs.edit().putString("xai_key", key).putString("github_token", token).apply() }
             }
         }
     }
 }
 
 @Composable
-private fun GrokBuildApp(workspace: File, savedKey: String, onSaveKey: (String) -> Unit) {
+private fun GrokBuildApp(workspace: File, savedKey: String, savedGithubToken: String, onSaveKey: (String, String) -> Unit) {
     var apiKey by remember { mutableStateOf(savedKey) }
+    var githubToken by remember { mutableStateOf(savedGithubToken) }
+    var githubRepo by remember { mutableStateOf("") }
+    var githubBranch by remember { mutableStateOf("main") }
+    var githubStatus by remember { mutableStateOf("Connect a GitHub repository to pull and push the current editor file.") }
     var prompt by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("Welcome to Grok Build for Android. Add your xAI API key in Settings, then ask for code, debugging help, refactors, or explanations.") }
     var busy by remember { mutableStateOf(false) }
@@ -68,6 +72,7 @@ private fun GrokBuildApp(workspace: File, savedKey: String, onSaveKey: (String) 
             Tab(tab == 0, { tab = 0 }, text = { Text("AI Assistant") })
             Tab(tab == 1, { tab = 1 }, text = { Text("Code Editor") })
             Tab(tab == 2, { tab = 2 }, text = { Text("Terminal") })
+            Tab(tab == 3, { tab = 3 }, text = { Text("GitHub") })
         }
         Spacer(Modifier.height(12.dp))
         if (tab == 0) {
@@ -111,7 +116,7 @@ private fun GrokBuildApp(workspace: File, savedKey: String, onSaveKey: (String) 
                 Icon(Icons.Default.Code, null); Spacer(Modifier.width(8.dp)); Text("Ask Grok to review this file")
             }
             Text("Files are saved inside the app-private workspace. Use the Terminal tab for Android shell commands.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
-        } else {
+        } else if (tab == 2) {
             Text("Embedded Android shell", color = Color.White, style = MaterialTheme.typography.titleMedium)
             Text("Working directory: ${workspace.absolutePath}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
             Surface(Modifier.weight(1f).fillMaxWidth(), color = Color(0xFF080A0D), shape = MaterialTheme.shapes.large) {
@@ -122,6 +127,17 @@ private fun GrokBuildApp(workspace: File, savedKey: String, onSaveKey: (String) 
                 val command = terminalCommand
                 scope.launch { terminalOutput += "\\n\\n$ $command\\n"; try { val result = withContext(Dispatchers.IO) { val p = ProcessBuilder("/system/bin/sh", "-c", command).directory(workspace).redirectErrorStream(true).start(); val out = p.inputStream.bufferedReader().use { it.readText() }; "exit=${p.waitFor()}\\n$out" }; terminalOutput += result } catch (e: Exception) { terminalOutput += "Error: ${e.message}" } }
             }, modifier = Modifier.fillMaxWidth()) { Text("Run command") }
+        } else {
+            Text("GitHub repository sync", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = githubRepo, onValueChange = { githubRepo = it }, modifier = Modifier.fillMaxWidth(), label = { Text("owner/repository") }, singleLine = true)
+            OutlinedTextField(value = githubBranch, onValueChange = { githubBranch = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Branch") }, singleLine = true)
+            Text("Current editor file: $fileName", color = Accent)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(modifier = Modifier.weight(1f), onClick = { scope.launch { githubStatus = try { val result = githubGetFile(githubToken, githubRepo, githubBranch, fileName); fileText = result.first; "Pulled $fileName from GitHub" } catch (e: Exception) { "Pull failed: ${e.message}" } } }) { Text("Pull file") }
+                Button(modifier = Modifier.weight(1f), onClick = { scope.launch { githubStatus = try { githubPutFile(githubToken, githubRepo, githubBranch, fileName, fileText); "Pushed $fileName to GitHub" } catch (e: Exception) { "Push failed: ${e.message}" } } }) { Text("Push file") }
+            }
+            Surface(Modifier.weight(1f).fillMaxWidth(), color = Panel) { Text(githubStatus, Modifier.verticalScroll(rememberScrollState()).padding(12.dp), color = Color.White) }
+            Text("Use a fine-grained GitHub token with Contents read/write permission for this repository.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
         }
     }
     if (showSettings) {
@@ -133,10 +149,12 @@ private fun GrokBuildApp(workspace: File, savedKey: String, onSaveKey: (String) 
                     OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("xAI API key") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model ID") }, singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = githubToken, onValueChange = { githubToken = it }, label = { Text("GitHub personal access token") }, singleLine = true)
                     Text("Default model: grok-3-latest", style = MaterialTheme.typography.bodySmall)
                 }
             },
-            confirmButton = { TextButton(onClick = { onSaveKey(apiKey); showSettings = false }) { Text("Save") } },
+            confirmButton = { TextButton(onClick = { onSaveKey(apiKey, githubToken); showSettings = false }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
     }
 }
@@ -162,4 +180,40 @@ private suspend fun callGrok(key: String, model: String, prompt: String, fileNam
     connection.disconnect()
     if (status !in 200..299) throw IllegalStateException("xAI API HTTP $status: " + response.take(500))
     JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+}
+
+
+private suspend fun githubGetFile(token: String, repo: String, branch: String, path: String): Pair<String, String> = withContext(Dispatchers.IO) {
+    require(token.isNotBlank()) { "Set a GitHub token in Settings." }
+    require(repo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) { "Repository must be owner/repository." }
+    val encodedPath = path.split("/").joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8") }
+    val c = (URL("https://api.github.com/repos/$repo/contents/$encodedPath?ref=$branch").openConnection() as HttpURLConnection)
+    c.setRequestProperty("Authorization", "Bearer $token")
+    c.setRequestProperty("Accept", "application/vnd.github+json")
+    val status = c.responseCode; val stream = if (status in 200..299) c.inputStream else c.errorStream
+    val raw = stream.bufferedReader().use { it.readText() }; c.disconnect()
+    if (status !in 200..299) error("GitHub HTTP $status: §{raw.take(400)}")
+    val json = JSONObject(raw)
+    val bytes = android.util.Base64.decode(json.getString("content").replace("\\n", ""), android.util.Base64.DEFAULT)
+    String(bytes, Charsets.UTF_8) to json.getString("sha")
+}
+
+private suspend fun githubPutFile(token: String, repo: String, branch: String, path: String, content: String) = withContext(Dispatchers.IO) {
+    require(token.isNotBlank()) { "Set a GitHub token in Settings." }
+    require(repo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) { "Repository must be owner/repository." }
+    val existing = try { githubGetFile(token, repo, branch, path).second } catch (_: Exception) { "" }
+    val encodedPath = path.split("/").joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8") }
+    val c = (URL("https://api.github.com/repos/$repo/contents/$encodedPath").openConnection() as HttpURLConnection)
+    c.requestMethod = "PUT"; c.doOutput = true
+    c.setRequestProperty("Authorization", "Bearer $token")
+    c.setRequestProperty("Accept", "application/vnd.github+json")
+    c.setRequestProperty("Content-Type", "application/json")
+    val body = JSONObject().put("message", "Update $path from Grok Build Android")
+        .put("content", android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP))
+        .put("branch", branch)
+    if (existing.isNotBlank()) body.put("sha", existing)
+    c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+    val status = c.responseCode; val stream = if (status in 200..299) c.inputStream else c.errorStream
+    val raw = stream.bufferedReader().use { it.readText() }; c.disconnect()
+    if (status !in 200..299) error("GitHub HTTP $status: §{raw.take(500)}")
 }
