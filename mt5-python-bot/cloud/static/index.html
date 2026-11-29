@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101827"><title>MT5 Phone Terminal</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b1220;color:#eef3fb}
+*{box-sizing:border-box}body{margin:0;max-width:760px;padding:22px 16px 48px;margin:auto}
+header{padding:12px 2px 22px}h1{font-size:26px;margin:0 0 6px}.muted{color:#9eacc0;font-size:14px}
+.card{background:#141f30;border:1px solid #27364b;border-radius:16px;padding:18px;margin:14px 0}
+label{display:block;font-size:13px;color:#b7c4d6;margin:12px 0 6px}
+input{width:100%;padding:14px;border-radius:10px;border:1px solid #34465f;background:#0c1727;color:white;font-size:16px}
+button{border:0;border-radius:10px;padding:13px 16px;background:#6ee7b7;color:#06251b;font-weight:700;font-size:15px;margin-top:14px;width:100%}
+button.secondary{background:#27364b;color:#fff}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.metric{background:#0c1727;border-radius:12px;padding:13px;overflow-wrap:anywhere}.metric small{display:block;color:#9eacc0;margin-bottom:6px}.metric strong{font-size:17px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#c9d6e8;font-size:12px}.status{display:inline-block;border-radius:30px;padding:5px 10px;background:#34465f;font-size:12px}
+.hidden{display:none}.warn{color:#fbbf24;font-size:13px;line-height:1.5}
+</style></head>
+<body>
+<header><h1>MT5 Phone Terminal</h1><div class="muted">Cloud connection · no Windows computer required</div></header>
+<section class="card" id="login">
+<h3>Connect to your private dashboard</h3>
+<p class="muted">Enter the app access key you created in your Render environment. Your MT5 password is entered only in MetaApi's secure account setup—not here.</p>
+<label>App access key</label><input id="key" type="password" autocomplete="current-password" placeholder="Your APP_ACCESS_KEY">
+<button onclick="saveKey()">Open dashboard</button><p id="loginError" class="warn"></p>
+</section>
+<section id="dashboard" class="hidden">
+<div class="card"><span id="connection" class="status">Checking connection…</span><button onclick="refresh()">Refresh account</button><button class="secondary" onclick="logout()">Log out</button></div>
+<div class="card"><h3>Account overview</h3><div class="grid">
+<div class="metric"><small>Balance</small><strong id="balance">—</strong></div>
+<div class="metric"><small>Equity</small><strong id="equity">—</strong></div>
+<div class="metric"><small>Margin free</small><strong id="free">—</strong></div>
+<div class="metric"><small>Leverage</small><strong id="leverage">—</strong></div>
+</div><p id="accountMeta" class="muted"></p></div>
+<div class="card"><h3>Open positions</h3><div id="positions" class="muted">No data loaded.</div></div>
+<div class="card"><h3>Open orders</h3><div id="orders" class="muted">No data loaded.</div></div>
+<div class="card"><p class="warn">This first cloud release is monitoring-only. It does not place, modify, or close trades. Keep automated trading disabled until demo testing and a separate safety review are complete.</p></div>
+</section>
+<script>
+const $=id=>document.getElementById(id);
+let accessKey=sessionStorage.getItem("mt5_access_key")||"";
+function saveKey(){accessKey=$("key").value.trim();if(!accessKey){$("loginError").textContent="Enter your app access key.";return}sessionStorage.setItem("mt5_access_key",accessKey);openDashboard()}
+function logout(){sessionStorage.removeItem("mt5_access_key");accessKey="";$("dashboard").classList.add("hidden");$("login").classList.remove("hidden")}
+function openDashboard(){$("login").classList.add("hidden");$("dashboard").classList.remove("hidden");refresh()}
+async function api(path){const r=await fetch(path,{headers:{Authorization:"Bearer "+accessKey}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.detail||"Request failed");return d}
+function money(v,c){return v==null?"—":Number(v).toLocaleString(undefined,{maximumFractionDigits:2})+" "+(c||"")}
+function rows(items,kind){if(!items||!items.length)return "<p class='muted'>None</p>";return items.map(x=>kind==="position"?`<div class="metric" style="margin:8px 0"><b>${x.symbol||"?"} · ${x.type||""}</b><br>Volume: ${x.volume??"—"} · P/L: ${money(x.profit,x.currency)}<br><small>Open price: ${x.openPrice??"—"} · SL: ${x.stopLoss??"—"} · TP: ${x.takeProfit??"—"}</small></div>`:`<div class="metric" style="margin:8px 0">${x.symbol||"Order"} · ${x.type||""} · Volume ${x.volume??"—"}</div>`).join("")}
+async function refresh(){ $("connection").textContent="Connecting…";try{const d=await api("/api/account"),a=d.account||{};$("connection").textContent="MT5 cloud connected";$("balance").textContent=money(a.balance,a.currency);$("equity").textContent=money(a.equity,a.currency);$("free").textContent=money(a.freeMargin,a.currency);$("leverage").textContent=a.leverage?"1:"+a.leverage:"—";$("accountMeta").textContent="Account "+(a.login||"")+" · "+(a.server||"")+" · "+(a.tradeMode||"");$("positions").innerHTML=rows(d.positions,"position");$("orders").innerHTML=rows(d.orders,"order")}catch(e){$("connection").textContent="Connection issue";$("positions").textContent=e.message;$("orders").textContent="";}}
+if(accessKey)openDashboard();
+</script></body></html>
