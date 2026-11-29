@@ -22,6 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.File
 
 private val Ink = Color(0xFF111318)
 private val Panel = Color(0xFF1B1F27)
@@ -33,14 +34,14 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("grok_build", MODE_PRIVATE)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
-                GrokBuildApp(prefs.getString("xai_key", "") ?: "") { prefs.edit().putString("xai_key", it).apply() }
+                GrokBuildApp(File(filesDir, "workspace").apply { mkdirs() }, prefs.getString("xai_key", "") ?: "") { prefs.edit().putString("xai_key", it).apply() }
             }
         }
     }
 }
 
 @Composable
-private fun GrokBuildApp(savedKey: String, onSaveKey: (String) -> Unit) {
+private fun GrokBuildApp(workspace: File, savedKey: String, onSaveKey: (String) -> Unit) {
     var apiKey by remember { mutableStateOf(savedKey) }
     var prompt by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("Welcome to Grok Build for Android. Add your xAI API key in Settings, then ask for code, debugging help, refactors, or explanations.") }
@@ -50,6 +51,8 @@ private fun GrokBuildApp(savedKey: String, onSaveKey: (String) -> Unit) {
     var fileName by remember { mutableStateOf("Main.kt") }
     var fileText by remember { mutableStateOf("// Your project file\n") }
     var tab by remember { mutableStateOf(0) }
+    var terminalCommand by remember { mutableStateOf("pwd") }
+    var terminalOutput by remember { mutableStateOf("Android shell in: ${workspace.absolutePath}") }
     val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().background(Ink).padding(16.dp)) {
@@ -64,6 +67,7 @@ private fun GrokBuildApp(savedKey: String, onSaveKey: (String) -> Unit) {
         TabRow(selectedTabIndex = tab, containerColor = Panel) {
             Tab(tab == 0, { tab = 0 }, text = { Text("AI Assistant") })
             Tab(tab == 1, { tab = 1 }, text = { Text("Code Editor") })
+            Tab(tab == 2, { tab = 2 }, text = { Text("Terminal") })
         }
         Spacer(Modifier.height(12.dp))
         if (tab == 0) {
@@ -93,15 +97,31 @@ private fun GrokBuildApp(savedKey: String, onSaveKey: (String) -> Unit) {
             }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text(if (busy) "Working…" else "Ask Grok")
             }
-        } else {
+        } else if (tab == 1) {
             OutlinedTextField(value = fileName, onValueChange = { fileName = it }, modifier = Modifier.fillMaxWidth(), label = { Text("File name") }, singleLine = true)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(value = fileText, onValueChange = { fileText = it }, modifier = Modifier.weight(1f).fillMaxWidth(), label = { Text("Source code") }, textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), minLines = 12)
             Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(modifier = Modifier.weight(1f), onClick = { try { val f = File(workspace, fileName).canonicalFile; require(f.path.startsWith(workspace.canonicalPath + File.separator)); f.parentFile?.mkdirs(); f.writeText(fileText); answer += "\\nSaved $fileName" } catch (e: Exception) { answer += "\\nSave failed: ${e.message}" } }) { Text("Save file") }
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = { try { val f = File(workspace, fileName).canonicalFile; require(f.path.startsWith(workspace.canonicalPath + File.separator)); fileText = if (f.exists()) f.readText() else "" } catch (e: Exception) { answer += "\\nOpen failed: ${e.message}" } }) { Text("Open file") }
+            }
+            Spacer(Modifier.height(8.dp))
             Button(onClick = { tab = 0; prompt = "Review this file and suggest improvements.\n" + fileName + "\n" + fileText }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Code, null); Spacer(Modifier.width(8.dp)); Text("Ask Grok to review this file")
             }
-            Text("Editor contents are held in this screen session. Project folders, shell execution and full local-agent runtime are not yet connected.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+            Text("Files are saved inside the app-private workspace. Use the Terminal tab for Android shell commands.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("Embedded Android shell", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Text("Working directory: ${workspace.absolutePath}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+            Surface(Modifier.weight(1f).fillMaxWidth(), color = Color(0xFF080A0D), shape = MaterialTheme.shapes.large) {
+                Text(terminalOutput, Modifier.verticalScroll(rememberScrollState()).padding(12.dp), color = Color(0xFFB9F5C4), fontFamily = FontFamily.Monospace)
+            }
+            OutlinedTextField(value = terminalCommand, onValueChange = { terminalCommand = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Command") }, singleLine = true)
+            Button(onClick = {
+                val command = terminalCommand
+                scope.launch { terminalOutput += "\\n\\n$ $command\\n"; try { val result = withContext(Dispatchers.IO) { val p = ProcessBuilder("/system/bin/sh", "-c", command).directory(workspace).redirectErrorStream(true).start(); val out = p.inputStream.bufferedReader().use { it.readText() }; "exit=${p.waitFor()}\\n$out" }; terminalOutput += result } catch (e: Exception) { terminalOutput += "Error: ${e.message}" } }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Run command") }
         }
     }
     if (showSettings) {
